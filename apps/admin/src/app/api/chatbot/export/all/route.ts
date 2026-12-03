@@ -3,6 +3,7 @@ import { createChatbotAdminClient } from "@/lib/chatbot-admin";
 
 const PAGE_SIZE = 1000;
 const CONVERSATION_BATCH_SIZE = 100;
+const MAX_AUTH_PAGES = 100;
 
 type ExportConversation = {
   id: string;
@@ -42,6 +43,23 @@ export async function GET() {
     if (data.length < PAGE_SIZE) break;
   }
 
+  const pendingUserIds = new Set(conversations.map((conversation) => conversation.user_id));
+  const userEmails = new Map<string, string | null>();
+  for (let page = 1; pendingUserIds.size > 0 && page <= MAX_AUTH_PAGES; page += 1) {
+    const { data, error } = await supabase.auth.admin.listUsers({ page, perPage: PAGE_SIZE });
+    if (error) return Response.json({ error: "Could not export user emails" }, { status: 500 });
+    for (const user of data.users) {
+      if (pendingUserIds.has(user.id)) {
+        userEmails.set(user.id, user.email ?? null);
+        pendingUserIds.delete(user.id);
+      }
+    }
+    if (data.users.length < PAGE_SIZE) break;
+    if (page === MAX_AUTH_PAGES && pendingUserIds.size > 0) {
+      return Response.json({ error: "The admin user list exceeded the supported page limit" }, { status: 500 });
+    }
+  }
+
   const messagesByConversation = new Map<string, ExportMessage[]>();
   const conversationIds = conversations.map((conversation) => conversation.id);
   for (let idOffset = 0; idOffset < conversationIds.length; idOffset += CONVERSATION_BATCH_SIZE) {
@@ -72,6 +90,7 @@ export async function GET() {
     exportedAt: new Date().toISOString(),
     conversations: conversations.map((conversation) => ({
       ...conversation,
+      user_email: userEmails.get(conversation.user_id) ?? null,
       messages: messagesByConversation.get(conversation.id) ?? [],
     })),
   }, null, 2);
